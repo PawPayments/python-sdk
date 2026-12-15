@@ -149,7 +149,12 @@ class AsyncPawPayments:
     async def _send(self, spec: R.RequestSpec) -> dict[str, Any]:
         url = self._base_url + spec.path
         headers = base_headers(self._api_key, spec.uniq_id)
-        kwargs: dict[str, Any] = {"headers": headers, "timeout": self._timeout}
+        kwargs: dict[str, Any] = {
+            "headers": headers,
+            "timeout": self._timeout,
+            # A client passed in by the caller may follow redirects.
+            "follow_redirects": False,
+        }
         if spec.query:
             kwargs["params"] = spec.query
         if spec.body is not None:

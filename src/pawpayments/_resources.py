@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
+from urllib.parse import quote
 
 
 @dataclass
@@ -24,6 +25,18 @@ class RequestSpec:
 
 def _drop_none(d: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
+
+
+def _segment(value: Any) -> str:
+    """Encode an ID as one path segment, so ``/``, ``..`` or ``?`` stay inside it.
+
+    Dots are not encoded, and HTTP clients resolve a ``.`` or ``..`` segment
+    to another path, so an ID made only of those is refused.
+    """
+    text = str(value)
+    if text in ("", ".", ".."):
+        raise ValueError(f"invalid id: {text!r}")
+    return quote(text, safe="")
 
 
 def _join(value: Any) -> Any:
@@ -53,7 +66,7 @@ def invoices_create(params: Mapping[str, Any]) -> RequestSpec:
 
 
 def invoices_get(order_id: str) -> RequestSpec:
-    return RequestSpec("GET", f"/api/v2/invoices/{order_id}")
+    return RequestSpec("GET", f"/api/v2/invoices/{_segment(order_id)}")
 
 
 def invoices_list(**params: Any) -> RequestSpec:
@@ -63,7 +76,7 @@ def invoices_list(**params: Any) -> RequestSpec:
 
 
 def invoices_notify(order_id: str) -> RequestSpec:
-    return RequestSpec("POST", f"/api/v2/invoices/{order_id}/notify")
+    return RequestSpec("POST", f"/api/v2/invoices/{_segment(order_id)}/notify")
 
 
 def payouts_create(params: Mapping[str, Any], uniq_id: Optional[str] = None) -> RequestSpec:
@@ -85,7 +98,7 @@ def payouts_batch(items: list[Mapping[str, Any]], uniq_id: Optional[str] = None)
 
 
 def payouts_get(payout_id: str) -> RequestSpec:
-    return RequestSpec("GET", f"/api/v2/payouts/{payout_id}")
+    return RequestSpec("GET", f"/api/v2/payouts/{_segment(payout_id)}")
 
 
 def payouts_list(**params: Any) -> RequestSpec:
@@ -111,7 +124,7 @@ def permanent_create(params: Mapping[str, Any]) -> RequestSpec:
 
 
 def permanent_get(address_id: str) -> RequestSpec:
-    return RequestSpec("GET", f"/api/v2/permanent/{address_id}")
+    return RequestSpec("GET", f"/api/v2/permanent/{_segment(address_id)}")
 
 
 def permanent_list(**params: Any) -> RequestSpec:
@@ -119,4 +132,4 @@ def permanent_list(**params: Any) -> RequestSpec:
 
 
 def permanent_deactivate(address_id: str) -> RequestSpec:
-    return RequestSpec("DELETE", f"/api/v2/permanent/{address_id}")
+    return RequestSpec("DELETE", f"/api/v2/permanent/{_segment(address_id)}")

@@ -20,6 +20,12 @@ def base_headers(api_key: str, uniq_id: Optional[str] = None) -> dict[str, str]:
 
 
 def decode_envelope(status: int, raw: bytes) -> dict[str, Any]:
+    # The transports never follow redirects: the API key header would go to
+    # whatever host the Location names. A redirect is an error instead.
+    if 300 <= status < 400:
+        raise PawPaymentsApiError(
+            f"Unexpected redirect (HTTP {status})", "UNEXPECTED_REDIRECT", status
+        )
     if not raw:
         if status >= 400:
             raise PawPaymentsApiError(f"HTTP {status}", "UNKNOWN", status)
