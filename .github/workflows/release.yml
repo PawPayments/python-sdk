@@ -13,6 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The release text is the version's notes in the changelog (release-notes-sync.yml keeps them in step);
+      # taken first, so a version without notes is not published to PyPI either. Outside the checkout, so it is
+      # never packed into the sdist.
+      - name: Release notes
+        run: sh .github/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -22,6 +28,6 @@ jobs:
 
       - uses: pypa/gh-action-pypi-publish@release/v1
 
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
         env:
           GH_TOKEN: ${{ github.token }}

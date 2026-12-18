@@ -44,14 +44,36 @@ class _AsyncInvoices(_AsyncResource):
     async def notify(self, order_id: str) -> dict[str, Any]:
         return await self._client._dispatch(R.invoices_notify(order_id))
 
+    async def quote(self, **params: Any) -> dict[str, Any]:
+        """Price an invoice without creating it (``amount``, ``fiat_currency``,
+        ``assets``, ``fee_bearer``, ``price_modifier``)."""
+        return await self._client._dispatch(R.invoices_quote(**params))
+
+    async def refund(self, order_id: str, *, refund_address: Optional[str] = None) -> dict[str, Any]:
+        """Refund a ``high_risk`` payment: to the address it came from, or to
+        ``refund_address`` (which needs a whitelisted IP, as payouts do)."""
+        return await self._client._dispatch(R.invoices_refund(order_id, refund_address))
+
+    async def simulate(self, order_id: str, **params: Any) -> dict[str, Any]:
+        """Sandbox keys only: move a sandbox invoice into ``status``."""
+        return await self._client._dispatch(R.invoices_simulate(order_id, params))
+
 
 class _AsyncPayouts(_AsyncResource):
     async def create(self, *, uniq_id: Optional[str] = None, **params: Any) -> dict[str, Any]:
         """Create a single payout.
 
         Accepts ``address``, ``amount``, ``fiat_currency``, ``asset`` and the
-        optional ``ref``. Pass ``fee_bearer="merchant"`` or ``"client"`` to
-        choose who covers the network fee (defaults to ``"merchant"``).
+        optional ``ref``. ``fee_bearer`` (``"merchant"`` or ``"client"``) is who
+        pays the network fee; when omitted the API's default applies
+        (https://docs.pawpayments.com/payouts#who-pays-fee_bearer).
+
+        ``uniq_id`` is sent as ``x-uniq-id``, the payout's idempotency key (one
+        is generated when omitted). The same key with the same request returns
+        the first answer again instead of paying twice: to retry a payout whose
+        answer was lost, send it again with the SAME key. The same key with
+        another request, or while the first is running, is refused with 409
+        ``DUPLICATE``; a refused payout (400 ``PAYOUT_FAILED``) frees the key.
         """
         return await self._client._dispatch(R.payouts_create(params, uniq_id=uniq_id))
 
@@ -59,12 +81,19 @@ class _AsyncPayouts(_AsyncResource):
         """Create up to 200 payouts at once.
 
         Each item accepts the same fields as :meth:`create`, including the
-        optional ``fee_bearer`` (``"merchant"`` | ``"client"``).
+        optional ``fee_bearer`` (``"merchant"`` | ``"client"``). ``uniq_id``
+        works as for :meth:`create`: sending the batch again with the same key
+        never pays an item twice.
         """
         return await self._client._dispatch(R.payouts_batch(items, uniq_id=uniq_id))
 
     async def get(self, payout_id: str) -> dict[str, Any]:
         return await self._client._dispatch(R.payouts_get(payout_id))
+
+    async def quote(self, **params: Any) -> dict[str, Any]:
+        """Price a payout without creating it (``asset``, ``amount``,
+        ``fiat_currency``, ``fee_bearer``, ``address``); no whitelisted IP needed."""
+        return await self._client._dispatch(R.payouts_quote(**params))
 
     async def list(self, **params: Any) -> ListResult:
         return await self._client._dispatch_list(R.payouts_list(**params))

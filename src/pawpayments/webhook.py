@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import json
 import re
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping, Optional, Union
 
 _BodyT = Union[str, bytes, bytearray, memoryview]
@@ -19,23 +19,53 @@ def _to_bytes(body: _BodyT) -> bytes:
     return body.encode("utf-8")
 
 
-def _to_decimal(value: Any) -> Optional[Decimal]:
-    """A finite amount from a JSON number or a numeric string, else None."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = Decimal(str(value).strip())
-    except (InvalidOperation, ValueError):
-        return None
-    return number if number.is_finite() else None
+# Text an amount may be written as: an optional sign, digits 0-9, an optional
+# fraction. Exponents, hex, separators and other digits are not amounts.
+_AMOUNT_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+_ASCII_WHITESPACE = " \t\n\r\f\v"
+_AMOUNT_LIMIT = Decimal(10) ** 15
+_CENT = Decimal("0.01")
 
 
-def _cents(amount: Decimal) -> int:
-    """A fiat amount in whole cents, the unit the SDKs compare in."""
-    return int((amount * 100).to_integral_value(rounding=ROUND_HALF_UP))
+def _cents(value: Any) -> Optional[int]:
+    """A webhook or order amount in whole cents, or None when it is not one.
+
+    The rule every SDK follows (ci/webhook-vectors.json in the SDK monorepo):
+    a JSON number is read in its shortest round-trip decimal form (``repr``:
+    1.005 is 1.005, not the binary 1.00499999999999989...), text must hold a
+    plain decimal (``12``, ``12.50``, ``.5``, ``+3``; ASCII whitespace around it
+    ignored), negative amounts and amounts of 10^15 or more are refused, and
+    cents round half up from the decimal form (1.005 is 101 cents).
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, Decimal)):
+        number = Decimal(value)
+    elif isinstance(value, float):
+        number = Decimal(repr(value))
+    elif isinstance(value, str):
+        text = value.strip(_ASCII_WHITESPACE)
+        if not _AMOUNT_TEXT.fullmatch(text):
+            return None
+        number = Decimal(text)
+    else:
+        return None
+    if not number.is_finite() or number < 0 or number >= _AMOUNT_LIMIT:
+        return None
+    # quantize rounds the exact value; the result has at most 17 digits.
+    return int(number.quantize(_CENT, rounding=ROUND_HALF_UP).scaleb(2))
+
+
+def _refuse_constant(name: str) -> Any:
+    # json.loads takes NaN and Infinity, which are not JSON (the PHP and Node
+    # SDKs refuse them).
+    raise ValueError(f"{name} is not JSON")
 
 
 class Webhook:
+    #: The request header that carries a webhook's signature (see verify_raw_body).
+    SIGNATURE_HEADER = "X-Paw-Signature"
+
     @staticmethod
     def verify_raw_body(raw_body: _BodyT, header_signature: str, api_key: str) -> bool:
         # An empty key makes the HMAC computable by anyone. The format check also
@@ -52,8 +82,8 @@ class Webhook:
     @staticmethod
     def parse_payload(raw_body: _BodyT) -> dict[str, Any]:
         try:
-            data = json.loads(_to_bytes(raw_body).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            data = json.loads(_to_bytes(raw_body).decode("utf-8"), parse_constant=_refuse_constant)
+        except ValueError as exc:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
             raise ValueError("Invalid webhook payload: not valid JSON") from exc
         if not isinstance(data, dict):
             raise ValueError("Invalid webhook payload: not valid JSON")
@@ -75,15 +105,19 @@ class Webhook:
         never settles it.
 
         Every paid webhook the gateway sends carries ``initial_fiat_amount``; a
-        payload without it is refused.
+        payload without it is refused. Amounts are JSON numbers or plain
+        decimal text (``"100.00"``), compared in whole cents rounded half up
+        (1.005 is 101 cents); hex, exponents, negative amounts and anything
+        else are refused, exactly as in the PHP and Node SDKs.
         """
-        paid_currency = str(payload.get("fiat_currency") or "").upper()
-        if not paid_currency or paid_currency != str(currency or "").upper():
+        paid_currency = payload.get("fiat_currency")
+        if not isinstance(paid_currency, str) or not paid_currency:
             return False
-        issued = _to_decimal(payload.get("initial_fiat_amount"))
-        expected = _to_decimal(total)
+        if paid_currency.upper() != str(currency or "").upper():
+            return False
+        issued = _cents(payload.get("initial_fiat_amount"))
+        expected = _cents(total)
         if issued is None or expected is None:
             return False
-        # In whole cents, as the PHP and Node SDKs do (they work in binary
-        # floats). One cent absorbs rounding of the fiat amounts on either side.
-        return _cents(issued) >= _cents(expected) - 1
+        # One cent absorbs rounding of the fiat amounts on either side.
+        return issued >= expected - 1

@@ -1,7 +1,9 @@
+import base64
 import hashlib
 import hmac
-import shutil
-import subprocess
+import json
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -10,10 +12,57 @@ from pawpayments import Webhook
 API_KEY = "test_api_key_abc123"
 
 
+def _vectors() -> dict:
+    """The webhook vectors all three SDKs are tested against: ci/ in the
+    monorepo, a copy next to this file in the GitHub mirror."""
+    here = Path(__file__).resolve().parent
+    for path in (here.parent.parent / "ci" / "webhook-vectors.json", here / "webhook-vectors.json"):
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    raise FileNotFoundError("webhook-vectors.json not found")
+
+
+VECTORS = _vectors()
+
+
+def _body(case: dict) -> bytes:
+    if "body_base64" in case:
+        return base64.b64decode(case["body_base64"])
+    return case["body"].encode("utf-8")
+
+
+def _cases(section: str):
+    return [pytest.param(case, id=case["name"]) for case in VECTORS[section]]
+
+
+@pytest.mark.parametrize("case", _cases("signature"))
+def test_signature_vector(case):
+    key = case.get("key", VECTORS["default_key"])
+    assert Webhook.verify_raw_body(_body(case), case["signature"], key) is case["valid"]
+
+
+@pytest.mark.parametrize("case", _cases("payload"))
+def test_payload_vector(case):
+    if case["valid"]:
+        assert isinstance(Webhook.parse_payload(_body(case)), dict)
+    else:
+        with pytest.raises(ValueError):
+            Webhook.parse_payload(_body(case))
+
+
+@pytest.mark.parametrize("case", _cases("covers_amount"))
+def test_covers_amount_vector(case):
+    assert Webhook.covers_amount(case["payload"], case["currency"], case["total"]) is case["covers"]
+
+
 def _sig(message: bytes | str) -> str:
     if isinstance(message, str):
         message = message.encode()
     return hmac.new(API_KEY.encode(), message, hashlib.sha256).hexdigest()
+
+
+def test_signature_header_vector():
+    assert Webhook.SIGNATURE_HEADER == VECTORS["signature_header"]
 
 
 def test_verify_raw_body_valid():
@@ -89,27 +138,6 @@ def test_parse_payload_array_rejected():
         Webhook.parse_payload("[1,2,3]")
 
 
-@pytest.mark.skipif(shutil.which("php") is None, reason="PHP not installed")
-def test_php_interop_round_trip(tmp_path):
-    """PHP `Webhook::verifyRawBody` from the official PHP SDK must accept
-    our Python-generated signature unchanged."""
-    body = '{"order_id":"abc","status":"success"}'
-    sig = _sig(body)
-    php_code = (
-        "$body = file_get_contents($argv[1]);"
-        "$expected = hash_hmac('sha256', $body, $argv[3]);"
-        "echo hash_equals($expected, $argv[2]) ? 'OK' : 'BAD';"
-    )
-    body_file = tmp_path / "body.json"
-    body_file.write_text(body)
-    proc = subprocess.run(
-        ["php", "-r", php_code, str(body_file), sig, API_KEY],
-        capture_output=True,
-        timeout=5,
-    )
-    assert proc.stdout.strip() == b"OK", proc.stdout + proc.stderr
-
-
 def test_covers_amount_invoice_issued_for_the_total():
     payload = {"initial_fiat_amount": 100.0, "fiat_amount": 100.0, "fiat_currency": "USD"}
     assert Webhook.covers_amount(payload, "USD", 100)
@@ -166,3 +194,12 @@ def test_covers_amount_refuses_a_payload_without_a_usable_issued_amount(issued):
 @pytest.mark.parametrize("total", [None, "", "abc", float("nan")])
 def test_covers_amount_refuses_a_total_that_is_not_a_number(total):
     assert not Webhook.covers_amount({"initial_fiat_amount": 100, "fiat_currency": "USD"}, "USD", total)
+
+
+def test_covers_amount_takes_decimals_exactly():
+    # Python callers may hold amounts as Decimal (e.g. a Django DecimalField).
+    payload = {"initial_fiat_amount": "1.005", "fiat_currency": "USD"}
+    assert Webhook.covers_amount(payload, "USD", Decimal("1.02"))
+    assert not Webhook.covers_amount(payload, "USD", Decimal("1.03"))
+    assert not Webhook.covers_amount(payload, "USD", Decimal("NaN"))
+    assert not Webhook.covers_amount(payload, "USD", Decimal("-1"))

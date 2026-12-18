@@ -33,6 +33,7 @@ dev = ["pytest>=7", "pytest-asyncio>=0.21"]
 Homepage = "https://pawpayments.com"
 Documentation = "https://docs.pawpayments.com"
 Source = "https://github.com/pawpayments/python-sdk"
+Changelog = "https://github.com/pawpayments/python-sdk/blob/main/CHANGELOG.md"
 
 [tool.hatch.version]
 path = "src/pawpayments/_version.py"

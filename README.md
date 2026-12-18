@@ -58,29 +58,42 @@ asyncio.run(main())
 | `paw.assets` | `list()` |
 | `paw.rates` | `get(base=, assets=)` |
 | `paw.balance` | `get()` |
-| `paw.invoices` | `create(**)`, `get(id)`, `list(**)`, `notify(id)` |
-| `paw.payouts` | `create(**, uniq_id=)`, `get(id)`, `list(**)`, `batch(items, uniq_id=)` |
+| `paw.invoices` | `create(**)`, `get(id)`, `list(**)`, `notify(id)`, `quote(**)`, `refund(id, refund_address=)`, `simulate(id, **)` (sandbox keys) |
+| `paw.payouts` | `create(**, uniq_id=)`, `get(id)`, `list(**)`, `batch(items, uniq_id=)`, `quote(**)` |
 | `paw.ledger` | `list(type=, ...)` |
 | `paw.notifications` | `list(**)`, `test(url=)` |
 | `paw.permanent` | `create(**)`, `get(id)`, `list(**)`, `deactivate(id)` |
 
-`payouts.create` and `payouts.batch` accept an optional `uniq_id` for explicit
-idempotency (UUIDv4). When omitted the SDK generates one with `uuid.uuid4()`.
-A repeated `uniq_id` within 2 hours yields a 409.
+`payouts.create` and `payouts.batch` send `uniq_id` (a UUIDv4) as the
+`x-uniq-id` header, the payout's idempotency key; when omitted the SDK generates
+one with `uuid.uuid4()`. The same key with the same request returns the first
+answer again instead of paying twice. So generate the key yourself, keep it with
+the payout, and after a timeout or a network error send the request again with
+the **same** key: a new key is a new payout. The same key with a different
+request, or while the first one is still running, is refused with 409
+`DUPLICATE`; a refused payout (400 `PAYOUT_FAILED`) frees the key. Re-sending a
+batch with its key never pays an item twice. How long a key is kept:
+[Authentication](https://docs.pawpayments.com/authentication#payouts-and-ip-allowlists).
 Payout requests use `address`. Invoice responses expose `address_to` and may
 include `address_from`.
 
-Each payout (and each batch item) accepts an optional `fee_bearer` of
-`"merchant"` or `"client"` to choose who covers the network fee — defaults to
-`"merchant"`:
+Each payout (and each batch item) accepts an optional `fee_bearer`,
+`"merchant"` or `"client"`: who pays the network fee. When it is omitted the
+API's default applies; see
+[Who pays: `fee_bearer`](https://docs.pawpayments.com/payouts#who-pays-fee_bearer).
+`paw.payouts.quote(...)` shows what a payout would cost before you create it.
 
 ```python
+import uuid
+
+uniq_id = str(uuid.uuid4())  # stored with the payout, reused on retry
 paw.payouts.create(
     address="T…",
     amount=50,
     fiat_currency="USD",
     asset="usdt_tron",
     fee_bearer="client",
+    uniq_id=uniq_id,
 )
 ```
 
@@ -96,7 +109,7 @@ app = Flask(__name__)
 @app.post("/paw/webhook")
 def webhook():
     raw = request.get_data()
-    sig = request.headers.get("X-Paw-Signature", "")
+    sig = request.headers.get(Webhook.SIGNATURE_HEADER, "")  # X-Paw-Signature
     if not Webhook.verify_raw_body(raw, sig, API_KEY):
         abort(401)
     payload = Webhook.parse_payload(raw)
@@ -116,6 +129,12 @@ gateway's call — it sends `success` only within the underpay tolerance you
 configured — so a slightly short `fiat_amount` still settles the order, while a
 webhook for some other, cheaper invoice whose `extra` names it never does.
 
+Amounts are JSON numbers, `Decimal`s or plain decimal text (`"100.00"`), compared
+in whole cents rounded half up from their decimal form (1.005 is 101 cents, never the
+binary 1.00499…); hex, exponents, separators, negative amounts and amounts of
+10^15 or more are refused. The PHP and Node SDKs follow the same rule, pinned
+by shared test vectors.
+
 ## Errors
 
 ```python
@@ -129,7 +148,8 @@ except PawPaymentsApiError as exc:
 
 ## Testing
 
-- `pytest tests/test_webhook.py` — signature unit tests + PHP-interop parity.
+- `pytest tests/test_webhook.py tests/test_transport.py` — webhook and transport unit tests (no network),
+  including the webhook vectors the PHP and Node SDKs share (`tests/webhook-vectors.json`).
 - `PAW_API_KEY=… pytest tests/test_live.py tests/test_negative.py` — live happy-path + negative-case suites against `https://api.pawpayments.com`. Tests skip when `PAW_API_KEY` is absent.
 
 ## License

@@ -79,6 +79,21 @@ def invoices_notify(order_id: str) -> RequestSpec:
     return RequestSpec("POST", f"/api/v2/invoices/{_segment(order_id)}/notify")
 
 
+def invoices_quote(**params: Any) -> RequestSpec:
+    if "assets" in params:
+        params["assets"] = _join(params["assets"])
+    return RequestSpec("GET", "/api/v2/invoices/quote", query=_drop_none(params))
+
+
+def invoices_refund(order_id: str, refund_address: Optional[str] = None) -> RequestSpec:
+    body = {"refund_address": refund_address} if refund_address else {}
+    return RequestSpec("POST", f"/api/v2/invoices/{_segment(order_id)}/refund", body=body)
+
+
+def invoices_simulate(order_id: str, params: Mapping[str, Any]) -> RequestSpec:
+    return RequestSpec("POST", f"/api/v2/invoices/{_segment(order_id)}/simulate", body=_drop_none(params))
+
+
 def payouts_create(params: Mapping[str, Any], uniq_id: Optional[str] = None) -> RequestSpec:
     return RequestSpec(
         "POST",
@@ -99,6 +114,10 @@ def payouts_batch(items: list[Mapping[str, Any]], uniq_id: Optional[str] = None)
 
 def payouts_get(payout_id: str) -> RequestSpec:
     return RequestSpec("GET", f"/api/v2/payouts/{_segment(payout_id)}")
+
+
+def payouts_quote(**params: Any) -> RequestSpec:
+    return RequestSpec("GET", "/api/v2/payouts/quote", query=_drop_none(params))
 
 
 def payouts_list(**params: Any) -> RequestSpec:

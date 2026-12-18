@@ -33,6 +33,25 @@ def test_every_id_route_encodes():
     assert R.permanent_deactivate("a/b").path == "/api/v2/permanent/a%2Fb"
 
 
+def test_quotes_refunds_and_simulation():
+    quote = R.invoices_quote(amount=50, fiat_currency="EUR", assets=["usdt_tron", "btc_btc"], fee_bearer=None)
+    assert (quote.method, quote.path) == ("GET", "/api/v2/invoices/quote")
+    assert quote.query == {"amount": 50, "fiat_currency": "EUR", "assets": "usdt_tron,btc_btc"}
+
+    payout = R.payouts_quote(asset="usdt_tron", amount=10, fiat_currency="USD", address=None)
+    assert (payout.method, payout.path) == ("GET", "/api/v2/payouts/quote")
+    assert payout.query == {"asset": "usdt_tron", "amount": 10, "fiat_currency": "USD"}
+
+    refund = R.invoices_refund("a/b")
+    assert (refund.method, refund.path, refund.body) == ("POST", "/api/v2/invoices/a%2Fb/refund", {})
+    assert R.invoices_refund("inv1", "TAddr").body == {"refund_address": "TAddr"}
+
+    simulate = R.invoices_simulate("inv1", {"status": "success", "paid_amount": None})
+    assert (simulate.method, simulate.path, simulate.body) == (
+        "POST", "/api/v2/invoices/inv1/simulate", {"status": "success"},
+    )
+
+
 @pytest.mark.parametrize("bad", ["", ".", ".."])
 def test_dot_only_ids_refused(bad):
     with pytest.raises(ValueError):
